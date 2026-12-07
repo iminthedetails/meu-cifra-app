@@ -1,0 +1,31 @@
+# Android / Gradle
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+.cxx/
+captures/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Python / Scripts de Extração
+scripts/.venv/
+.venv/
+__pycache__/
+*.py[cod]
+scripts/output/
+
+# Áudios temporários (yt-dlp / FFmpeg)
+*.wav
+*.mp3
+*.m4a
+*.webm
+*.opus
+
+# Sistema Operacional
+.DS_Store
+Thumbs.db
