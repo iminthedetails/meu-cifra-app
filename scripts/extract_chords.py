@@ -109,6 +109,7 @@ def buscar_letra_lrclib(title: str, artist: str, duration_sec: int) -> list[tupl
                 parsed.sort(key=lambda x: x[0])
                 return parsed
     except Exception:
+        print("    LRCLIB indisponível/offline, seguindo sem letra sincronizada.")
         return None
     return None
 
@@ -247,7 +248,7 @@ def separar_stems_demucs(wav_path: Path, stems_dir: Path, model: str, shifts: in
 
 
 def gerar_cifra_json(
-    youtube_url: str,
+    youtube_url: str | None,
     output_dir: Path,
     inertia: float = 0.65,
     temperature: float = 10.0,
@@ -259,11 +260,16 @@ def gerar_cifra_json(
     use_demucs: bool = False,
     demucs_model: str = "htdemucs_6s",
     shifts: int = 1,
+    audio_file: str | None = None,
+    title_override: str | None = None,
+    artist_override: str | None = None,
+    youtube_id_override: str | None = None,
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     temp_base = output_dir / "temp_audio"
     wav_path = output_dir / "temp_audio.wav"
     stems_dir = output_dir / "temp_stems"
+    delete_wav_on_cleanup = False
 
     ydl_opts = {
         'format': 'bestaudio/best',
@@ -277,13 +283,38 @@ def gerar_cifra_json(
     }
 
     try:
-        print("1/5 Baixando áudio e metadados do YouTube...")
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(youtube_url, download=True)
-            yt_id = info.get('id', 'desconhecido')
-            title = info.get('title', 'Sem Título')
-            artist = info.get('artist') or info.get('uploader', 'Desconhecido')
-            duration_sec = info.get('duration', 0)
+        if audio_file is not None:
+            src_path = Path(audio_file)
+            if not src_path.is_file():
+                raise FileNotFoundError(f"Arquivo de áudio não encontrado: {audio_file}")
+
+            print(f"1/5 Preparando áudio local ({src_path.name})...")
+            if src_path.suffix.lower() == ".wav":
+                wav_path = src_path
+                delete_wav_on_cleanup = False
+            else:
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", str(src_path), "-ar", "44100", "-ac", "2", str(wav_path)],
+                    check=True,
+                )
+                delete_wav_on_cleanup = True
+
+            yt_id = youtube_id_override
+            title = title_override or src_path.stem
+            artist = artist_override or ""
+            duration_sec = 0
+            raw_id = yt_id or src_path.stem
+            safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", raw_id).strip("_") or "local_audio"
+        else:
+            print("1/5 Baixando áudio e metadados do YouTube...")
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(youtube_url, download=True)
+                yt_id = info.get('id', 'desconhecido')
+                title = title_override or info.get('title', 'Sem Título')
+                artist = artist_override or info.get('artist') or info.get('uploader', 'Desconhecido')
+                duration_sec = info.get('duration', 0)
+            delete_wav_on_cleanup = True
+            safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", yt_id).strip("_") or "desconhecido"
 
         print("2/5 Carregando áudio e estimando batidas/BPM...")
         y, sr = librosa.load(str(wav_path), sr=22050)
@@ -421,7 +452,7 @@ def gerar_cifra_json(
 
         print("5/5 Montando JSON compatível com SongChart...")
         song_chart = {
-            "id": f"yt_{yt_id}",
+            "id": f"yt_{safe_id}" if yt_id else safe_id,
             "title": title,
             "artist": artist,
             "bpm": bpm,
@@ -431,22 +462,26 @@ def gerar_cifra_json(
             "chordProLines": chordpro_lines,
         }
 
-        output_file = output_dir / f"cifra_{yt_id}.json"
+        output_file = output_dir / f"cifra_{safe_id}.json"
         with open(output_file, "w", encoding="utf-8") as f:
             json.dump(song_chart, f, ensure_ascii=False, indent=2)
 
         print(f"Pronto! {len(chords_list)} acordes e {len(chordpro_lines)} linhas ChordPro salvos em: {output_file}")
         return output_file
     finally:
-        if wav_path.exists():
+        if delete_wav_on_cleanup and wav_path.exists():
             wav_path.unlink()
         if stems_dir.exists():
             shutil.rmtree(stems_dir, ignore_errors=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Extrai cifras e letras de um vídeo do YouTube para JSON.")
-    parser.add_argument("url", help="URL completa do vídeo no YouTube")
+    parser = argparse.ArgumentParser(description="Extrai cifras e letras de um vídeo do YouTube ou áudio local para JSON.")
+    parser.add_argument("url", nargs="?", default=None, help="URL completa do vídeo no YouTube")
+    parser.add_argument("--audio-file", type=str, default=None, help="Caminho para arquivo de áudio local (.mp3, .wav, .m4a, .flac)")
+    parser.add_argument("--title", default=None, help="Título da música (opcional, usado no modo local)")
+    parser.add_argument("--artist", default=None, help="Artista da música (opcional, usado no modo local)")
+    parser.add_argument("--youtube-id", default=None, help="ID do YouTube opcional para vincular ao player")
     parser.add_argument("--inertia", type=float, default=0.65, help="Inércia do Viterbi em beat-sync (padrão: 0.65)")
     parser.add_argument("--temp", type=float, default=10.0, help="Temperatura do Softmax")
     parser.add_argument("--min-ms", type=int, default=250, help="Duração mínima de um acorde em ms")
@@ -458,6 +493,9 @@ def main():
     parser.add_argument("--demucs-model", default="htdemucs_6s", help="Modelo do Demucs a usar (padrão: htdemucs_6s)")
     parser.add_argument("--shifts", type=int, default=1, help="Número de shifts do Demucs (padrão: 1)")
     args = parser.parse_args()
+
+    if not args.url and not args.audio_file:
+        parser.error("Informe uma URL do YouTube ou --audio-file.")
 
     script_dir = Path(__file__).resolve().parent
     output_dir = script_dir / "output"
@@ -474,6 +512,10 @@ def main():
         use_demucs=args.demucs,
         demucs_model=args.demucs_model,
         shifts=args.shifts,
+        audio_file=args.audio_file,
+        title_override=args.title,
+        artist_override=args.artist,
+        youtube_id_override=args.youtube_id,
     )
 
 
