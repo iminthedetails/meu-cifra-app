@@ -16,10 +16,22 @@ import kotlinx.coroutines.launch
 
 data class PlayerUiState(
     val chart: SongChart? = null,
-    val semitoneShift: Int = 0,
+    val transposeSteps: Int = 0,
+    val capoFret: Int = 0,
     val useFlats: Boolean = false,
     val activeChordIndex: Int = -1
-)
+) {
+    val displayShift: Int
+        get() = transposeSteps - capoFret
+
+    val semitoneShift: Int
+        get() = displayShift
+
+    val soundingKey: String?
+        get() = chart?.originalKey?.let { key ->
+            if (transposeSteps == 0) key else ChordTransposer.transpose(key, transposeSteps, useFlats)
+        }
+}
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -33,7 +45,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 chartRepository.loadChart(id = "sample_chart")
             }.onSuccess { chart ->
-                _uiState.update { it.copy(chart = chart) }
+                _uiState.update {
+                    it.copy(
+                        chart = chart,
+                        capoFret = chart.capo.coerceIn(0, 11)
+                    )
+                }
             }.onFailure { error ->
                 Log.e(TAG, "Erro ao carregar cifra inicial.", error)
             }
@@ -50,7 +67,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun shiftSemitones(delta: Int) {
-        _uiState.update { it.copy(semitoneShift = it.semitoneShift + delta) }
+        _uiState.update { it.copy(transposeSteps = it.transposeSteps + delta) }
+    }
+
+    fun setCapo(fret: Int) {
+        val clampedFret = fret.coerceIn(0, 11)
+        val currentChart = _uiState.value.chart
+        if (currentChart != null) {
+            val updatedChart = currentChart.copy(capo = clampedFret)
+            _uiState.update { it.copy(capoFret = clampedFret, chart = updatedChart) }
+            viewModelScope.launch {
+                chartRepository.saveChart(updatedChart)
+            }
+        } else {
+            _uiState.update { it.copy(capoFret = clampedFret) }
+        }
     }
 
     fun toggleFlats() {
@@ -63,10 +94,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (index !in currentChart.chords.indices) return
 
         val trimmed = newDisplayedLabel.trim()
-        val originalLabel = if (state.semitoneShift == 0) {
+        val originalLabel = if (state.displayShift == 0) {
             trimmed
         } else {
-            ChordTransposer.transpose(trimmed, -state.semitoneShift, state.useFlats)
+            ChordTransposer.transpose(trimmed, -state.displayShift, state.useFlats)
         }
 
         val updatedChords = currentChart.chords.mapIndexed { i, event ->

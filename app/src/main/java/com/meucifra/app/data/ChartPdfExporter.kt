@@ -30,8 +30,10 @@ object ChartPdfExporter {
         semitoneShift: Int,
         useFlats: Boolean,
         outputStream: OutputStream,
-        shapeProvider: (String) -> ChordShape?
+        shapeProvider: (String) -> ChordShape?,
+        capoFret: Int = 0
     ) {
+        val displayShift = semitoneShift - capoFret
         val pdfDocument = PdfDocument()
         try {
             var pageNumber = 1
@@ -77,8 +79,9 @@ object ChartPdfExporter {
                 semitoneShift < 0 -> "Transposto: $semitoneShift semitons"
                 else -> "Tom original"
             }
+            val capoText = if (capoFret > 0) "  •  Capo: ${capoFret}ª casa" else ""
             val subtitle = truncateText(
-                "${chart.artist}  •  ${chart.bpm} BPM  •  $transposeText",
+                "${chart.artist}  •  ${chart.bpm} BPM  •  $transposeText$capoText",
                 subtitlePaint,
                 CONTENT_WIDTH
             )
@@ -100,7 +103,7 @@ object ChartPdfExporter {
                 }
 
                 chart.chordProLines.forEach { line ->
-                    val aligned = ChordProParser.parseToAlignedLine(line, semitoneShift, useFlats)
+                    val aligned = ChordProParser.parseToAlignedLine(line, displayShift, useFlats)
                     val wrappedChords = if (aligned.chordsLine.isNotEmpty()) {
                         wrapText(aligned.chordsLine, monoChordPaint, CONTENT_WIDTH)
                     } else {
@@ -150,10 +153,10 @@ object ChartPdfExporter {
                     val seconds = totalSec % 60L
                     val formattedTime = String.format(Locale.US, "%02d:%02d", minutes, seconds)
 
-                    val displayedChord = if (semitoneShift == 0) {
+                    val displayedChord = if (displayShift == 0) {
                         chord.label
                     } else {
-                        ChordTransposer.transpose(chord.label, semitoneShift, useFlats)
+                        ChordTransposer.transpose(chord.label, displayShift, useFlats)
                     }
 
                     canvas.drawText(formattedTime, x, cursorY, timePaint)
@@ -166,12 +169,12 @@ object ChartPdfExporter {
             }
 
             val chordsFromEvents = chart.chords.map { event ->
-                if (semitoneShift == 0) event.label
-                else ChordTransposer.transpose(event.label, semitoneShift, useFlats)
+                if (displayShift == 0) event.label
+                else ChordTransposer.transpose(event.label, displayShift, useFlats)
             }
             val chordsFromSheet = if (chart.chordProLines.isNotEmpty()) {
                 chart.chordProLines.flatMap { line ->
-                    ChordProParser.parseToAlignedLine(line, semitoneShift, useFlats).chordsInLine
+                    ChordProParser.parseToAlignedLine(line, displayShift, useFlats).chordsInLine
                 }
             } else {
                 emptyList()

@@ -23,6 +23,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
@@ -72,6 +75,7 @@ fun PlayerScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedSheetChord by remember { mutableStateOf<String?>(null) }
     var lastPositionSeconds by remember { mutableFloatStateOf(0f) }
+    var capoMenuExpanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -79,7 +83,8 @@ fun PlayerScreen(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
         val currentChart = uiState.chart
-        val shift = uiState.semitoneShift
+        val transpose = uiState.transposeSteps
+        val capo = uiState.capoFret
         val flats = uiState.useFlats
         if (uri != null && currentChart != null) {
             coroutineScope.launch(Dispatchers.IO) {
@@ -87,10 +92,11 @@ fun PlayerScreen(
                     context.contentResolver.openOutputStream(uri)?.use { outputStream ->
                         ChartPdfExporter.export(
                             chart = currentChart,
-                            semitoneShift = shift,
+                            semitoneShift = transpose,
                             useFlats = flats,
                             outputStream = outputStream,
-                            shapeProvider = chordShapeProvider
+                            shapeProvider = chordShapeProvider,
+                            capoFret = capo
                         )
                     } ?: error("Não foi possível abrir o arquivo de destino.")
                 }
@@ -128,6 +134,13 @@ fun PlayerScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (uiState.capoFret > 0) {
+                Text(
+                    text = "Tom: ${uiState.soundingKey ?: chart.originalKey} · Capo ${uiState.capoFret}ª casa",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
             Spacer(modifier = Modifier.height(10.dp))
         }
 
@@ -155,8 +168,8 @@ fun PlayerScreen(
                 Text("-1")
             }
             val shiftLabel = when {
-                uiState.semitoneShift > 0 -> "+${uiState.semitoneShift}"
-                uiState.semitoneShift < 0 -> "${uiState.semitoneShift}"
+                uiState.transposeSteps > 0 -> "+${uiState.transposeSteps}"
+                uiState.transposeSteps < 0 -> "${uiState.transposeSteps}"
                 else -> "Original"
             }
             Text(
@@ -172,6 +185,36 @@ fun PlayerScreen(
             }
             Button(onClick = viewModel::toggleFlats) {
                 Text(if (uiState.useFlats) "b" else "#")
+            }
+            Box {
+                FilterChip(
+                    selected = uiState.capoFret > 0,
+                    onClick = { capoMenuExpanded = true },
+                    label = {
+                        Text(if (uiState.capoFret > 0) "Capo ${uiState.capoFret}ª" else "Capo")
+                    }
+                )
+                DropdownMenu(
+                    expanded = capoMenuExpanded,
+                    onDismissRequest = { capoMenuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Sem capo (0)") },
+                        onClick = {
+                            viewModel.setCapo(0)
+                            capoMenuExpanded = false
+                        }
+                    )
+                    for (fret in 1..9) {
+                        DropdownMenuItem(
+                            text = { Text("${fret}ª casa") },
+                            onClick = {
+                                viewModel.setCapo(fret)
+                                capoMenuExpanded = false
+                            }
+                        )
+                    }
+                }
             }
             OutlinedButton(
                 onClick = {
