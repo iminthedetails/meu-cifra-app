@@ -11,7 +11,8 @@ data class SongChart(
     val originalKey: String = "C",
     val youtubeId: String? = null,
     val localAudioPath: String? = null,
-    val chords: List<ChordEvent> = emptyList()
+    val chords: List<ChordEvent> = emptyList(),
+    val chordProLines: List<String> = emptyList()
 )
 
 @Serializable

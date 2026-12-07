@@ -1,7 +1,10 @@
 package com.meucifra.app.ui.components
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -93,7 +96,7 @@ fun GuitarChordDiagram(
             }
 
             val dotRadius = stringSpacing * 0.38f
-            shape.frets.forEachIndexed { stringIndex, fret ->
+            shape.frets.take(numStrings).forEachIndexed { stringIndex, fret ->
                 val x = paddingLeft + stringIndex * stringSpacing
                 val topMarkerY = paddingTop - 12.dp.toPx()
                 when {

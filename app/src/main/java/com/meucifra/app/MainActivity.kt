@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import com.meucifra.app.data.ChordDbLoader
 import com.meucifra.app.ui.player.PlayerScreen
 import com.meucifra.app.ui.player.PlayerViewModel
 
@@ -22,7 +23,10 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    PlayerScreen(viewModel = playerViewModel)
+                    PlayerScreen(
+                        viewModel = playerViewModel,
+                        chordShapeProvider = ChordDbLoader::getShape
+                    )
                 }
             }
         }

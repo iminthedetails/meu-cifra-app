@@ -1,10 +1,15 @@
 package com.meucifra.app.ui.player
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,35 +19,92 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.meucifra.app.data.ChartPdfExporter
+import com.meucifra.app.data.ChordDbLoader
 import com.meucifra.app.domain.ChordTransposer
 import com.meucifra.app.model.ChordShape
+import com.meucifra.app.ui.components.ChordEditDialog
+import com.meucifra.app.ui.components.ChordSheetView
 import com.meucifra.app.ui.components.GuitarChordDiagram
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     viewModel: PlayerViewModel,
     modifier: Modifier = Modifier,
-    chordShapeProvider: (String) -> ChordShape? = { null }
+    chordShapeProvider: (String) -> ChordShape? = ChordDbLoader::getShape
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val chart = uiState.chart
     val chords = chart?.chords.orEmpty()
     val listState = rememberLazyListState()
+    var editingChordIndex by remember { mutableStateOf<Int?>(null) }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedSheetChord by remember { mutableStateOf<String?>(null) }
+    var lastPositionSeconds by remember { mutableFloatStateOf(0f) }
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    val pdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val currentChart = uiState.chart
+        val shift = uiState.semitoneShift
+        val flats = uiState.useFlats
+        if (uri != null && currentChart != null) {
+            coroutineScope.launch(Dispatchers.IO) {
+                val result = runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { outputStream ->
+                        ChartPdfExporter.export(
+                            chart = currentChart,
+                            semitoneShift = shift,
+                            useFlats = flats,
+                            outputStream = outputStream,
+                            shapeProvider = chordShapeProvider
+                        )
+                    } ?: error("Não foi possível abrir o arquivo de destino.")
+                }
+                withContext(Dispatchers.Main) {
+                    val message = if (result.isSuccess) {
+                        "PDF salvo com sucesso"
+                    } else {
+                        "Erro ao salvar PDF: ${result.exceptionOrNull()?.localizedMessage ?: "desconhecido"}"
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(uiState.activeChordIndex) {
         if (uiState.activeChordIndex in chords.indices) {
@@ -55,18 +117,6 @@ fun PlayerScreen(
             .fillMaxSize()
             .padding(16.dp)
     ) {
-        val youtubeId = chart?.youtubeId
-        if (youtubeId != null) {
-            YouTubePlayerBox(
-                videoId = youtubeId,
-                onTimeUpdate = viewModel::onTimeUpdate,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-        }
-
         if (chart != null) {
             Text(
                 text = chart.title,
@@ -78,13 +128,28 @@ fun PlayerScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
         }
 
-        Row(
+        val tabs = listOf("Player", "Cifra")
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            tabs.forEachIndexed { index, label ->
+                SegmentedButton(
+                    selected = selectedTab == index,
+                    onClick = { selectedTab = index },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = tabs.size)
+                ) {
+                    Text(label)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
         ) {
             OutlinedButton(onClick = { viewModel.shiftSemitones(-1) }) {
                 Text("-1")
@@ -98,7 +163,9 @@ fun PlayerScreen(
                 text = shiftLabel,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 8.dp)
+                modifier = Modifier
+                    .align(Alignment.CenterVertically)
+                    .padding(horizontal = 8.dp)
             )
             OutlinedButton(onClick = { viewModel.shiftSemitones(1) }) {
                 Text("+1")
@@ -106,9 +173,37 @@ fun PlayerScreen(
             Button(onClick = viewModel::toggleFlats) {
                 Text(if (uiState.useFlats) "b" else "#")
             }
+            OutlinedButton(
+                onClick = {
+                    val safeFileName = (chart?.title ?: "cifra")
+                        .replace(Regex("[^A-Za-z0-9_\\-]"), "_")
+                        .ifBlank { "cifra" }
+                    pdfLauncher.launch("$safeFileName.pdf")
+                },
+                enabled = chart != null
+            ) {
+                Text("PDF")
+            }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (selectedTab == 0) {
+            val youtubeId = chart?.youtubeId
+            if (youtubeId != null) {
+                YouTubePlayerBox(
+                    videoId = youtubeId,
+                    initialSeconds = lastPositionSeconds,
+                    onTimeUpdate = { ms ->
+                        lastPositionSeconds = ms / 1000f
+                        viewModel.onTimeUpdate(ms)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
 
         Box(
             modifier = Modifier
@@ -127,7 +222,12 @@ fun PlayerScreen(
                 )
                 val shape = chordShapeProvider(transposedCurrent)
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.clickable(enabled = uiState.activeChordIndex >= 0) {
+                        editingChordIndex = uiState.activeChordIndex
+                    }
+                ) {
                     if (shape != null) {
                         GuitarChordDiagram(
                             chordName = transposedCurrent,
@@ -181,6 +281,7 @@ fun PlayerScreen(
                     uiState.useFlats
                 )
                 Card(
+                    modifier = Modifier.clickable { editingChordIndex = index },
                     colors = CardDefaults.cardColors(
                         containerColor = if (isActive) {
                             MaterialTheme.colorScheme.primaryContainer
@@ -207,5 +308,83 @@ fun PlayerScreen(
                 }
             }
         }
+        } else {
+            val chordProLines = chart?.chordProLines.orEmpty()
+            if (chordProLines.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Nenhuma cifra com letra disponível para esta música.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(onClick = { selectedTab = 0 }) {
+                            Text("Voltar ao Player")
+                        }
+                    }
+                }
+            } else {
+                ChordSheetView(
+                    chordProLines = chordProLines,
+                    semitoneShift = uiState.semitoneShift,
+                    useFlats = uiState.useFlats,
+                    onChordClick = { selectedSheetChord = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            }
+        }
+    }
+
+    val sheetChord = selectedSheetChord
+    if (sheetChord != null) {
+        val shape = chordShapeProvider(sheetChord)
+        AlertDialog(
+            onDismissRequest = { selectedSheetChord = null },
+            title = { Text(sheetChord) },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (shape != null) {
+                        GuitarChordDiagram(chordName = sheetChord, shape = shape)
+                    } else {
+                        Text("Diagrama não encontrado para $sheetChord.")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedSheetChord = null }) {
+                    Text("Fechar")
+                }
+            }
+        )
+    }
+
+    val indexToEdit = editingChordIndex
+    if (indexToEdit != null && indexToEdit in chords.indices) {
+        val displayedChord = ChordTransposer.transpose(
+            chords[indexToEdit].label,
+            uiState.semitoneShift,
+            uiState.useFlats
+        )
+        ChordEditDialog(
+            initialDisplayedChord = displayedChord,
+            semitoneShift = uiState.semitoneShift,
+            useFlats = uiState.useFlats,
+            onDismiss = { editingChordIndex = null },
+            onConfirm = { newLabel ->
+                viewModel.updateChordLabel(indexToEdit, newLabel)
+                editingChordIndex = null
+            }
+        )
     }
 }
