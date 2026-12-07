@@ -13,7 +13,8 @@ data class SongChart(
     val localAudioPath: String? = null,
     val chords: List<ChordEvent> = emptyList(),
     val chordProLines: List<String> = emptyList(),
-    val capo: Int = 0
+    val capo: Int = 0,
+    val tuning: String = "STANDARD"
 )
 
 @Serializable

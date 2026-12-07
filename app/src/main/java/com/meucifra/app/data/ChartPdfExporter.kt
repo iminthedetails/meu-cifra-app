@@ -8,6 +8,7 @@ import android.graphics.pdf.PdfDocument
 import com.meucifra.app.domain.ChordProParser
 import com.meucifra.app.domain.ChordTransposer
 import com.meucifra.app.model.ChordShape
+import com.meucifra.app.model.GuitarTuning
 import com.meucifra.app.model.SongChart
 import java.io.OutputStream
 import java.util.Locale
@@ -31,9 +32,10 @@ object ChartPdfExporter {
         useFlats: Boolean,
         outputStream: OutputStream,
         shapeProvider: (String) -> ChordShape?,
-        capoFret: Int = 0
+        capoFret: Int = 0,
+        selectedTuning: GuitarTuning = GuitarTuning.STANDARD
     ) {
-        val displayShift = semitoneShift - capoFret
+        val displayShift = semitoneShift - capoFret - selectedTuning.semitoneOffset
         val pdfDocument = PdfDocument()
         try {
             var pageNumber = 1
@@ -86,6 +88,15 @@ object ChartPdfExporter {
                 CONTENT_WIDTH
             )
             canvas.drawText(subtitle, MARGIN, cursorY, subtitlePaint)
+            if (selectedTuning != GuitarTuning.STANDARD) {
+                cursorY += 16f
+                val tuningLine = truncateText(
+                    "Afinação: ${selectedTuning.label} (${selectedTuning.notes})",
+                    subtitlePaint,
+                    CONTENT_WIDTH
+                )
+                canvas.drawText(tuningLine, MARGIN, cursorY, subtitlePaint)
+            }
             cursorY += 12f
             canvas.drawLine(MARGIN, cursorY, PAGE_WIDTH - MARGIN, cursorY, dividerPaint)
             cursorY += 26f

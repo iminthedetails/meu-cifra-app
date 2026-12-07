@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +27,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
@@ -35,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,8 +54,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.meucifra.app.data.ChartPdfExporter
 import com.meucifra.app.data.ChordDbLoader
+import com.meucifra.app.data.ReferenceTonePlayer
 import com.meucifra.app.domain.ChordTransposer
 import com.meucifra.app.model.ChordShape
+import com.meucifra.app.model.GuitarTuning
 import com.meucifra.app.ui.components.ChordEditDialog
 import com.meucifra.app.ui.components.ChordSheetView
 import com.meucifra.app.ui.components.GuitarChordDiagram
@@ -76,6 +81,7 @@ fun PlayerScreen(
     var selectedSheetChord by remember { mutableStateOf<String?>(null) }
     var lastPositionSeconds by remember { mutableFloatStateOf(0f) }
     var capoMenuExpanded by remember { mutableStateOf(false) }
+    var tuningDialogVisible by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -85,6 +91,7 @@ fun PlayerScreen(
         val currentChart = uiState.chart
         val transpose = uiState.transposeSteps
         val capo = uiState.capoFret
+        val tuning = uiState.selectedTuning
         val flats = uiState.useFlats
         if (uri != null && currentChart != null) {
             coroutineScope.launch(Dispatchers.IO) {
@@ -96,7 +103,8 @@ fun PlayerScreen(
                             useFlats = flats,
                             outputStream = outputStream,
                             shapeProvider = chordShapeProvider,
-                            capoFret = capo
+                            capoFret = capo,
+                            selectedTuning = tuning
                         )
                     } ?: error("Não foi possível abrir o arquivo de destino.")
                 }
@@ -134,13 +142,20 @@ fun PlayerScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (uiState.capoFret > 0) {
-                Text(
-                    text = "Tom: ${uiState.soundingKey ?: chart.originalKey} · Capo ${uiState.capoFret}ª casa",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            val headerParts = buildList {
+                add("Tom: ${uiState.soundingKey ?: chart.originalKey}")
+                if (uiState.selectedTuning != GuitarTuning.STANDARD) {
+                    add("Afinação: ${shortTuningName(uiState.selectedTuning)}")
+                }
+                if (uiState.capoFret > 0) {
+                    add("Capo ${uiState.capoFret}ª")
+                }
             }
+            Text(
+                text = headerParts.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
             Spacer(modifier = Modifier.height(10.dp))
         }
 
@@ -216,6 +231,19 @@ fun PlayerScreen(
                     }
                 }
             }
+            FilterChip(
+                selected = uiState.selectedTuning != GuitarTuning.STANDARD,
+                onClick = { tuningDialogVisible = true },
+                label = {
+                    Text(
+                        if (uiState.selectedTuning == GuitarTuning.STANDARD) {
+                            "Afinação"
+                        } else {
+                            shortTuningName(uiState.selectedTuning)
+                        }
+                    )
+                }
+            )
             OutlinedButton(
                 onClick = {
                     val safeFileName = (chart?.title ?: "cifra")
@@ -430,4 +458,162 @@ fun PlayerScreen(
             }
         )
     }
+
+    if (tuningDialogVisible) {
+        val tonePlayer = remember { ReferenceTonePlayer() }
+        var playingStringIndex by remember { mutableStateOf<Int?>(null) }
+
+        DisposableEffect(Unit) {
+            onDispose { tonePlayer.stop() }
+        }
+
+        LaunchedEffect(playingStringIndex) {
+            if (playingStringIndex != null) {
+                kotlinx.coroutines.delay(2000L)
+                playingStringIndex = null
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { tuningDialogVisible = false },
+            title = { Text("Afinação do violão") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Ouvir cordas",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(
+                            onClick = {
+                                tonePlayer.stop()
+                                playingStringIndex = null
+                            }
+                        ) {
+                            Text("Parar")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        uiState.selectedTuning.stringNotes.forEachIndexed { index, note ->
+                            val isPlaying = playingStringIndex == index
+                            val stringNumber = 6 - index
+                            Card(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        val freq = uiState.selectedTuning.stringFrequenciesHz[index]
+                                        playingStringIndex = index
+                                        coroutineScope.launch(Dispatchers.Default) {
+                                            tonePlayer.play(freq)
+                                        }
+                                    },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isPlaying) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "$stringNumber",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isPlaying) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                    Text(
+                                        text = note,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isPlaying) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                    GuitarTuning.entries.forEach { tuning ->
+                        val isSelected = tuning == uiState.selectedTuning
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    tonePlayer.stop()
+                                    playingStringIndex = null
+                                    viewModel.setTuning(tuning)
+                                    tuningDialogVisible = false
+                                },
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                }
+                            )
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = tuning.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                                Text(
+                                    text = tuning.notes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { tuningDialogVisible = false }) {
+                    Text("Fechar")
+                }
+            }
+        )
+    }
+}
+
+private fun shortTuningName(tuning: GuitarTuning): String = when (tuning) {
+    GuitarTuning.STANDARD -> "E"
+    GuitarTuning.EB_STANDARD -> "Eb"
+    GuitarTuning.D_STANDARD -> "D"
+    GuitarTuning.DROP_D -> "Drop D"
+    GuitarTuning.DROP_C_SHARP -> "Drop C#"
+    GuitarTuning.DADGAD -> "DADGAD"
 }

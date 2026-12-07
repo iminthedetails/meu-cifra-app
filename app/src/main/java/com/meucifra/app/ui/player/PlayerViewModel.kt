@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.meucifra.app.data.ChartRepository
 import com.meucifra.app.domain.ChordSyncEngine
 import com.meucifra.app.domain.ChordTransposer
+import com.meucifra.app.model.GuitarTuning
 import com.meucifra.app.model.SongChart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,11 +19,12 @@ data class PlayerUiState(
     val chart: SongChart? = null,
     val transposeSteps: Int = 0,
     val capoFret: Int = 0,
+    val selectedTuning: GuitarTuning = GuitarTuning.STANDARD,
     val useFlats: Boolean = false,
     val activeChordIndex: Int = -1
 ) {
     val displayShift: Int
-        get() = transposeSteps - capoFret
+        get() = transposeSteps - capoFret - selectedTuning.semitoneOffset
 
     val semitoneShift: Int
         get() = displayShift
@@ -48,7 +50,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         chart = chart,
-                        capoFret = chart.capo.coerceIn(0, 11)
+                        capoFret = chart.capo.coerceIn(0, 11),
+                        selectedTuning = GuitarTuning.fromId(chart.tuning)
                     )
                 }
             }.onFailure { error ->
@@ -81,6 +84,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         } else {
             _uiState.update { it.copy(capoFret = clampedFret) }
+        }
+    }
+
+    fun setTuning(newTuning: GuitarTuning) {
+        val currentChart = _uiState.value.chart
+        if (currentChart != null) {
+            val updatedChart = currentChart.copy(tuning = newTuning.name)
+            _uiState.update { it.copy(selectedTuning = newTuning, chart = updatedChart) }
+            viewModelScope.launch {
+                chartRepository.saveChart(updatedChart)
+            }
+        } else {
+            _uiState.update { it.copy(selectedTuning = newTuning) }
         }
     }
 
