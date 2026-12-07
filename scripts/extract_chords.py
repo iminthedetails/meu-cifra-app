@@ -1,6 +1,9 @@
 import argparse
 import json
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 import numpy as np
 import requests
@@ -223,6 +226,26 @@ def gerar_chordpro_de_whisper(segments: list[dict], chords_list: list[dict]) -> 
     return lines
 
 
+def separar_stems_demucs(wav_path: Path, stems_dir: Path, model: str, shifts: int) -> Path:
+    """Separa faixas de áudio usando Demucs e retorna o diretório das faixas geradas."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "demucs",
+            "-n",
+            model,
+            "--shifts",
+            str(shifts),
+            "-o",
+            str(stems_dir),
+            str(wav_path),
+        ],
+        check=True,
+    )
+    return stems_dir / model / wav_path.stem
+
+
 def gerar_cifra_json(
     youtube_url: str,
     output_dir: Path,
@@ -233,10 +256,14 @@ def gerar_cifra_json(
     lang: str = "pt",
     extended: bool = False,
     tuning: float | None = None,
+    use_demucs: bool = False,
+    demucs_model: str = "htdemucs_6s",
+    shifts: int = 1,
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     temp_base = output_dir / "temp_audio"
     wav_path = output_dir / "temp_audio.wav"
+    stems_dir = output_dir / "temp_stems"
 
     ydl_opts = {
         'format': 'bestaudio/best',
@@ -265,26 +292,68 @@ def gerar_cifra_json(
         bpm = int(round(float(tempo[0]) if hasattr(tempo, '__len__') else float(tempo)))
 
         print("3/5 Extraindo acordes (Beat-Sync CENS + CQT Baixo + Viterbi)...")
-        y_harm = librosa.effects.harmonic(y, margin=3.0)
-        if tuning is None:
-            tuning = float(librosa.estimate_tuning(y=y_harm, sr=sr))
-            print(f"    Afinação estimada: {tuning:+.2f} semitons")
+        if use_demucs:
+            print(f"    Separando faixas com Demucs (modelo={demucs_model}, shifts={shifts})...")
+            stem_out = separar_stems_demucs(wav_path, stems_dir, demucs_model, shifts)
+
+            bass_path = stem_out / "bass.wav"
+            y_bass, _ = librosa.load(str(bass_path), sr=sr)
+
+            harmony_tracks = []
+            for stem_name in ("guitar.wav", "piano.wav", "other.wav"):
+                stem_path = stem_out / stem_name
+                if stem_path.exists():
+                    y_stem, _ = librosa.load(str(stem_path), sr=sr)
+                    harmony_tracks.append(y_stem)
+
+            if harmony_tracks:
+                min_len = min(len(track) for track in harmony_tracks)
+                y_harmony = np.sum([track[:min_len] for track in harmony_tracks], axis=0)
+            else:
+                y_harmony = librosa.effects.harmonic(y, margin=3.0)
+
+            if tuning is None:
+                tuning = float(librosa.estimate_tuning(y=y_harmony, sr=sr))
+                print(f"    Afinação estimada: {tuning:+.2f} semitons")
+            else:
+                print(f"    Afinação forçada: {tuning:+.2f} semitons")
+
+            chroma_cens = librosa.feature.chroma_cens(y=y_harmony, sr=sr, hop_length=hop_length, tuning=tuning)
+            chroma_bass = librosa.feature.chroma_cqt(
+                y=y_bass,
+                sr=sr,
+                hop_length=hop_length,
+                fmin=librosa.note_to_hz('C2'),
+                n_octaves=2,
+                tuning=tuning,
+            )
+            min_frames = min(chroma_cens.shape[1], chroma_bass.shape[1])
+            chroma_cens = chroma_cens[:, :min_frames]
+            chroma_bass = chroma_bass[:, :min_frames]
+            bass_norms = np.linalg.norm(chroma_bass, axis=0, keepdims=True)
+            chroma_bass = np.divide(chroma_bass, bass_norms, out=np.zeros_like(chroma_bass), where=bass_norms != 0)
+            chroma = 0.55 * chroma_cens + 0.45 * chroma_bass
         else:
-            print(f"    Afinação forçada: {tuning:+.2f} semitons")
+            y_harm = librosa.effects.harmonic(y, margin=3.0)
+            if tuning is None:
+                tuning = float(librosa.estimate_tuning(y=y_harm, sr=sr))
+                print(f"    Afinação estimada: {tuning:+.2f} semitons")
+            else:
+                print(f"    Afinação forçada: {tuning:+.2f} semitons")
 
-        chroma_cens = librosa.feature.chroma_cens(y=y_harm, sr=sr, hop_length=hop_length, tuning=tuning)
-        chroma_bass = librosa.feature.chroma_cqt(
-            y=y_harm,
-            sr=sr,
-            hop_length=hop_length,
-            fmin=librosa.note_to_hz('C2'),
-            n_octaves=2,
-            tuning=tuning,
-        )
-        bass_norms = np.linalg.norm(chroma_bass, axis=0, keepdims=True)
-        chroma_bass = np.divide(chroma_bass, bass_norms, out=np.zeros_like(chroma_bass), where=bass_norms != 0)
+            chroma_cens = librosa.feature.chroma_cens(y=y_harm, sr=sr, hop_length=hop_length, tuning=tuning)
+            chroma_bass = librosa.feature.chroma_cqt(
+                y=y_harm,
+                sr=sr,
+                hop_length=hop_length,
+                fmin=librosa.note_to_hz('C2'),
+                n_octaves=2,
+                tuning=tuning,
+            )
+            bass_norms = np.linalg.norm(chroma_bass, axis=0, keepdims=True)
+            chroma_bass = np.divide(chroma_bass, bass_norms, out=np.zeros_like(chroma_bass), where=bass_norms != 0)
 
-        chroma = 0.55 * chroma_cens + 0.45 * chroma_bass
+            chroma = 0.55 * chroma_cens + 0.45 * chroma_bass
 
         chroma_mean = np.mean(chroma, axis=1)
         top5_idx = np.argsort(chroma_mean)[::-1][:5]
@@ -371,6 +440,8 @@ def gerar_cifra_json(
     finally:
         if wav_path.exists():
             wav_path.unlink()
+        if stems_dir.exists():
+            shutil.rmtree(stems_dir, ignore_errors=True)
 
 
 def main():
@@ -383,6 +454,9 @@ def main():
     parser.add_argument("--lang", default="pt", help="Idioma para transcrição no Whisper (padrão: pt)")
     parser.add_argument("--extended", action="store_true", help="Inclui sétimas ('7', 'm7', '7M') além das 24 tríades essenciais")
     parser.add_argument("--tuning", type=float, default=None, help="Desvio de afinação em semitons (padrão: estimado automaticamente)")
+    parser.add_argument("--demucs", action="store_true", help="Ativa a separação de faixas via Demucs antes da extração de acordes")
+    parser.add_argument("--demucs-model", default="htdemucs_6s", help="Modelo do Demucs a usar (padrão: htdemucs_6s)")
+    parser.add_argument("--shifts", type=int, default=1, help="Número de shifts do Demucs (padrão: 1)")
     args = parser.parse_args()
 
     script_dir = Path(__file__).resolve().parent
@@ -397,6 +471,9 @@ def main():
         lang=args.lang,
         extended=args.extended,
         tuning=args.tuning,
+        use_demucs=args.demucs,
+        demucs_model=args.demucs_model,
+        shifts=args.shifts,
     )
 
 
