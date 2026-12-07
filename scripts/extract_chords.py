@@ -8,35 +8,65 @@ import yt_dlp
 import librosa
 
 
-def criar_templates_acordes():
-    """Cria templates com pesos diferenciados para tríades, tétrades e tensões."""
-    notas = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+NOTAS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+
+
+def criar_templates_acordes(extended: bool = False):
+    """Cria templates das 24 tríades essenciais (ou inclui 7/m7/7M com penalidade se extended=True)."""
     qualidades = {
-        '':       [(0, 1.0), (4, 1.0), (7, 1.0)],
-        'm':      [(0, 1.0), (3, 1.0), (7, 1.0)],
-        'sus4':   [(0, 1.0), (5, 1.0), (7, 1.0)],
-        'dim':    [(0, 1.0), (3, 1.0), (6, 1.0), (9, 0.8)],
-        'm7(b5)': [(0, 1.0), (3, 1.0), (6, 1.0), (10, 0.8)],
-        '7':      [(0, 1.0), (4, 1.0), (7, 0.9), (10, 0.8)],
-        '7M':     [(0, 1.0), (4, 1.0), (7, 0.9), (11, 0.8)],
-        'm7':     [(0, 1.0), (3, 1.0), (7, 0.9), (10, 0.8)],
-        'add9':   [(0, 1.0), (4, 1.0), (7, 0.9), (2, 0.6)],
-        '7M(9)':  [(0, 1.0), (4, 1.0), (7, 0.8), (11, 0.7), (2, 0.6)],
-        'm7(9)':  [(0, 1.0), (3, 1.0), (7, 0.8), (10, 0.7), (2, 0.6)],
+        '':  ([(0, 1.0), (4, 1.0), (7, 1.0)], 1.00),
+        'm': ([(0, 1.0), (3, 1.0), (7, 1.0)], 1.00),
     }
+
+    if extended:
+        qualidades.update({
+            '7':  ([(0, 1.0), (4, 1.0), (7, 0.9), (10, 0.8)], 0.94),
+            '7M': ([(0, 1.0), (4, 1.0), (7, 0.9), (11, 0.8)], 0.94),
+            'm7': ([(0, 1.0), (3, 1.0), (7, 0.9), (10, 0.8)], 0.94),
+        })
 
     labels = []
     templates = []
-    for i, nota in enumerate(notas):
-        for sufixo, intervalos_pesos in qualidades.items():
+    penalties = []
+    for i, nota in enumerate(NOTAS):
+        for sufixo, (intervalos_pesos, penalidade) in qualidades.items():
             vetor = np.zeros(12)
             for interv, peso in intervalos_pesos:
                 vetor[(i + interv) % 12] = peso
             vetor /= np.linalg.norm(vetor)
             labels.append(f"{nota}{sufixo}")
             templates.append(vetor)
+            penalties.append(penalidade)
 
-    return labels, np.array(templates)
+    return labels, np.array(templates), np.array(penalties)[:, None]
+
+
+def estimar_tom_krumhansl(chroma: np.ndarray) -> str:
+    """Estima o tom global via perfis de Krumhansl-Schmuckler (Maior e Menor)."""
+    perfil_maior = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
+    perfil_menor = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+
+    chroma_medio = np.mean(chroma, axis=1)
+    if np.allclose(chroma_medio, 0):
+        return "C"
+
+    melhor_corr = -float("inf")
+    melhor_tom = "C"
+
+    for root in range(12):
+        rot_maior = np.roll(perfil_maior, root)
+        corr_maior = float(np.corrcoef(chroma_medio, rot_maior)[0, 1])
+        if corr_maior > melhor_corr:
+            melhor_corr = corr_maior
+            melhor_tom = NOTAS[root]
+
+        rot_menor = np.roll(perfil_menor, root)
+        corr_menor = float(np.corrcoef(chroma_medio, rot_menor)[0, 1])
+        if corr_menor > melhor_corr:
+            melhor_corr = corr_menor
+            melhor_tom = f"{NOTAS[root]}m"
+
+    return melhor_tom
 
 
 def buscar_letra_lrclib(title: str, artist: str, duration_sec: int) -> list[tuple[int, str]] | None:
@@ -156,7 +186,6 @@ def gerar_chordpro_de_lrc(lrc_lines: list[tuple[int, str]], chords_list: list[di
             word_idx = _encontrar_limite_palavra(text, raw_idx)
             insertions.append((word_idx, f"[{chord['label']}]"))
 
-        # Insere da direita para a esquerda para preservar os índices
         line_out = text
         for idx, tag in sorted(insertions, key=lambda x: x[0], reverse=True):
             line_out = line_out[:idx] + tag + line_out[idx:]
@@ -197,11 +226,13 @@ def gerar_chordpro_de_whisper(segments: list[dict], chords_list: list[dict]) -> 
 def gerar_cifra_json(
     youtube_url: str,
     output_dir: Path,
-    inertia: float = 0.92,
+    inertia: float = 0.65,
     temperature: float = 10.0,
     min_ms: int = 250,
     no_whisper: bool = False,
     lang: str = "pt",
+    extended: bool = False,
+    tuning: float | None = None,
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     temp_base = output_dir / "temp_audio"
@@ -227,21 +258,51 @@ def gerar_cifra_json(
             artist = info.get('artist') or info.get('uploader', 'Desconhecido')
             duration_sec = info.get('duration', 0)
 
-        print("2/5 Carregando áudio e estimando o BPM...")
+        print("2/5 Carregando áudio e estimando batidas/BPM...")
         y, sr = librosa.load(str(wav_path), sr=22050)
-        tempo, _ = librosa.beat.beat_track(y=y[:sr * 60], sr=sr)
+        hop_length = 2048
+        tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr, hop_length=hop_length)
         bpm = int(round(float(tempo[0]) if hasattr(tempo, '__len__') else float(tempo)))
 
-        print("3/5 Extraindo acordes (CQT + Viterbi)...")
-        y_harm = librosa.effects.harmonic(y)
-        hop_length = 2048
-        chroma = librosa.feature.chroma_cqt(y=y_harm, sr=sr, hop_length=hop_length)
+        print("3/5 Extraindo acordes (Beat-Sync CENS + CQT Baixo + Viterbi)...")
+        y_harm = librosa.effects.harmonic(y, margin=3.0)
+        if tuning is None:
+            tuning = float(librosa.estimate_tuning(y=y_harm, sr=sr))
+            print(f"    Afinação estimada: {tuning:+.2f} semitons")
+        else:
+            print(f"    Afinação forçada: {tuning:+.2f} semitons")
 
-        norms = np.linalg.norm(chroma, axis=0, keepdims=True)
-        chroma_norm = np.divide(chroma, norms, out=np.zeros_like(chroma), where=norms != 0)
+        chroma_cens = librosa.feature.chroma_cens(y=y_harm, sr=sr, hop_length=hop_length, tuning=tuning)
+        chroma_bass = librosa.feature.chroma_cqt(
+            y=y_harm,
+            sr=sr,
+            hop_length=hop_length,
+            fmin=librosa.note_to_hz('C2'),
+            n_octaves=2,
+            tuning=tuning,
+        )
+        bass_norms = np.linalg.norm(chroma_bass, axis=0, keepdims=True)
+        chroma_bass = np.divide(chroma_bass, bass_norms, out=np.zeros_like(chroma_bass), where=bass_norms != 0)
 
-        labels, templates = criar_templates_acordes()
-        similaridade = templates @ chroma_norm
+        chroma = 0.55 * chroma_cens + 0.45 * chroma_bass
+
+        chroma_mean = np.mean(chroma, axis=1)
+        top5_idx = np.argsort(chroma_mean)[::-1][:5]
+        top5_str = ", ".join(f"{NOTAS[i]} ({chroma_mean[i]:.2f})" for i in top5_idx)
+        print(f"    Top 5 notas mais fortes: {top5_str}")
+
+        original_key = estimar_tom_krumhansl(chroma)
+        print(f"    Tom global estimado: {original_key}")
+
+        beat_frames = librosa.util.fix_frames(beat_frames, x_min=0, x_max=chroma.shape[1])
+        chroma_sync = librosa.util.sync(chroma, beat_frames, aggregate=np.median)
+
+        chroma_centered = np.maximum(chroma_sync - np.mean(chroma_sync, axis=0, keepdims=True), 0.0)
+        sync_norms = np.linalg.norm(chroma_centered, axis=0, keepdims=True)
+        chroma_norm = np.divide(chroma_centered, sync_norms, out=np.zeros_like(chroma_centered), where=sync_norms != 0)
+
+        labels, templates, penalties = criar_templates_acordes(extended=extended)
+        similaridade = (templates @ chroma_norm) * penalties
 
         exp_sim = np.exp((similaridade - np.max(similaridade, axis=0)) * temperature)
         probabilidades = exp_sim / np.sum(exp_sim, axis=0, keepdims=True)
@@ -249,17 +310,18 @@ def gerar_cifra_json(
         matriz_transicao = librosa.sequence.transition_loop(len(labels), inertia)
         estados = librosa.sequence.viterbi_discriminative(probabilidades, matriz_transicao)
 
-        tempos_sec = librosa.frames_to_time(np.arange(len(estados)), sr=sr, hop_length=hop_length)
+        beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=hop_length)
+        total_duration_ms = int(duration_sec * 1000) if duration_sec else int((len(y) / sr) * 1000)
 
         chords_list = []
         if len(estados) > 0:
             acorde_atual = labels[estados[0]]
-            inicio_ms = 0
+            inicio_ms = int(beat_times[0] * 1000) if len(beat_times) > 0 else 0
 
             for idx in range(1, len(estados)):
                 novo_acorde = labels[estados[idx]]
                 if novo_acorde != acorde_atual:
-                    fim_ms = int(tempos_sec[idx] * 1000)
+                    fim_ms = int(beat_times[idx] * 1000) if idx < len(beat_times) else total_duration_ms
                     if fim_ms - inicio_ms >= min_ms:
                         chords_list.append({
                             "startMs": inicio_ms,
@@ -271,7 +333,7 @@ def gerar_cifra_json(
 
             chords_list.append({
                 "startMs": inicio_ms,
-                "endMs": int(duration_sec * 1000),
+                "endMs": total_duration_ms,
                 "label": acorde_atual,
             })
 
@@ -294,7 +356,7 @@ def gerar_cifra_json(
             "title": title,
             "artist": artist,
             "bpm": bpm,
-            "originalKey": "N/A",
+            "originalKey": original_key,
             "youtubeId": yt_id,
             "chords": chords_list,
             "chordProLines": chordpro_lines,
@@ -314,11 +376,13 @@ def gerar_cifra_json(
 def main():
     parser = argparse.ArgumentParser(description="Extrai cifras e letras de um vídeo do YouTube para JSON.")
     parser.add_argument("url", help="URL completa do vídeo no YouTube")
-    parser.add_argument("--inertia", type=float, default=0.92, help="Inércia do Viterbi (0.85 MPB/Jazz, 0.95 Pop)")
+    parser.add_argument("--inertia", type=float, default=0.65, help="Inércia do Viterbi em beat-sync (padrão: 0.65)")
     parser.add_argument("--temp", type=float, default=10.0, help="Temperatura do Softmax")
     parser.add_argument("--min-ms", type=int, default=250, help="Duração mínima de um acorde em ms")
     parser.add_argument("--no-whisper", action="store_true", help="Pula o fallback do faster-whisper caso o LRCLIB não encontre a letra")
     parser.add_argument("--lang", default="pt", help="Idioma para transcrição no Whisper (padrão: pt)")
+    parser.add_argument("--extended", action="store_true", help="Inclui sétimas ('7', 'm7', '7M') além das 24 tríades essenciais")
+    parser.add_argument("--tuning", type=float, default=None, help="Desvio de afinação em semitons (padrão: estimado automaticamente)")
     args = parser.parse_args()
 
     script_dir = Path(__file__).resolve().parent
@@ -331,6 +395,8 @@ def main():
         args.min_ms,
         no_whisper=args.no_whisper,
         lang=args.lang,
+        extended=args.extended,
+        tuning=args.tuning,
     )
 
 
